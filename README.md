@@ -1,9 +1,23 @@
 # Tomato Live — Order Dispatch & Real-Time Tracking Backend
 
-A production-minded, concurrency-safe backend for high-throughput food delivery dispatch (**50,000+ orders/day**), **5-second rider GPS ingestion**, **real-time SSE & WebSocket tracking with live ETA**, **HMAC-SHA256 payment webhooks**, and **tool-calling grounded AI support**.
+[![CI](https://github.com/MahimSekh-11/AI_Open/actions/workflows/ci.yml/badge.svg)](https://github.com/MahimSekh-11/AI_Open/actions/workflows/ci.yml)
+
+A production-minded, concurrency-safe backend for high-throughput food delivery dispatch (**50,000+ orders/day**), **5-second rider GPS ingestion**, **real-time SSE & WebSocket tracking with live ETA**, **HMAC-SHA256 payment webhooks**, and **intent-aware tool-calling grounded AI support**.
 
 Built with **FastAPI**, **SQLAlchemy 2.0 (Async)**, **PostgreSQL / SQLite WAL**, and **Redis GEO + Queue + Pub/Sub** (with a faithful in-memory fallback for zero-dependency local demos and CI).
 
+## Live Deployment
+
+| Resource | URL |
+|---|---|
+| **Judge Evaluation Console (130 pts) & Live Map** | https://tomato-live-api-5diu.onrender.com/ |
+| **Interactive OpenAPI / Swagger Docs** | https://tomato-live-api-5diu.onrender.com/docs |
+| **Health Probe** | https://tomato-live-api-5diu.onrender.com/health |
+| **Public Ops Summary (Telemetry)** | https://tomato-live-api-5diu.onrender.com/api/ops/summary |
+| **Live Surge Multiplier** | https://tomato-live-api-5diu.onrender.com/api/ops/surge |
+| **Public GitHub Repository** | https://github.com/MahimSekh-11/AI_Open |
+
+> On Render's free tier, the first request after idle sleep may take ~30–50 seconds to wake up. Open `/health` or `/` once before running automated tests.
 > See **[ARCHITECTURE.md](ARCHITECTURE.md)** for full system & sequence diagrams, ER data model, Redis keyspace, constraints/indexes, engineering trade-offs, and scaling plan.
 
 ---
@@ -14,18 +28,18 @@ Built with **FastAPI**, **SQLAlchemy 2.0 (Async)**, **PostgreSQL / SQLite WAL**,
 |---|---|---|---|
 | **M1** | Auth & roles (`customer`, `restaurant`, `rider`, `admin`), JWT, Pydantic v2 validation, unified error envelope | Done | Live + `test_auth_and_errors.py` |
 | **M2** | Order state machine (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + cancel rules) & `Idempotency-Key` | Done | Live + `test_orders_state_and_idempotency.py` |
-| **M3** | High-frequency rider GPS pings (Redis GEO + TTL / fallback), nearest-rider queries, 60s silent offline detection | Done | Live + `test_locations_and_offline.py` |
-| **M4** | Async queue-driven dispatch worker, 30s offer timeout & re-dispatch, atomic accept (zero double assignment / capacity breach) | Done | Live + `test_dispatch_races.py` |
+| **M3** | High-frequency rider GPS pings (Redis GEO + TTL / fallback), nearest-rider queries, 60s silent offline detection, live SQL write-reduction telemetry | Done | Live + `test_locations_and_offline.py` |
+| **M4** | Async queue-driven dispatch worker, 30s offer timeout & re-dispatch, atomic accept (zero double assignment / capacity breach), non-starving batch fallback | Done | Live + `test_dispatch_races.py` |
 | **M5** | Live tracking via **SSE** (`GET /api/orders/:id/track`) & **WebSocket** (`WS /ws/orders/:id/track`) with updating ETA | Done | Live + `test_realtime_and_eta.py` |
 | **M6** | Signed payment webhook (`X-Signature` HMAC-SHA256, raw body, replay window, amount check, idempotency, unpaid accept gate) | Done | Live + `test_payments_webhook.py` |
-| **M7** | Grounded AI support (`POST /api/support/ask`) via read-only tool calls + ops delay classifier (`GET /api/ops/delays`) | Done | Live + `test_ai_support.py` |
+| **M7** | Intent-aware grounded AI support (`POST /api/support/ask`) via read-only tool calls + ops delay classifier (`GET /api/ops/delays`) | Done | Live + `test_ai_support.py` (all 6 delay classes + 6 distinct Q&As) |
 | **Hooks** | `POST /api/eval/actors` (env-flagged), `GET /api/riders/:id/offers`, `POST /api/payments/webhook` (`whsec_aiopen_r2_test`), `/docs` | Done | Live + `pytest` |
-| **G1** | Integration & race condition test suite (15 tests, incl. 100 riders × 300 orders stress test) | Done | `15 passed in 8.52s` |
+| **G1** | Integration & race condition test suite (**18 tests**, incl. 100 riders × 300 orders stress test) + GitHub Actions CI | Done | `18 passed in 8.33s` |
 | **G2** | Configurable load simulator (`scripts/simulate.py`, default 200 orders / 100 moving riders) | Done | Verified live (60/60 + 150/150, 0 errors) |
 | **Bonus** | Route batching (2 compatible orders on 1 route with `batch_id`) | Done | Live + `test_bonus_features.py` |
 | **Bonus** | Surge-aware pricing & dispatch scoring (`GET /api/ops/surge`) | Done | Live + `test_bonus_features.py` |
 | **Bonus** | Sliding-window rate limiting (`X-RateLimit-*` headers, `429 RATE_LIMITED`) | Done | Live + `test_bonus_features.py` |
-| **Bonus** | Optional live map demo UI at `/` (Leaflet + SSE feed + AI support chat) | Done | Live at `http://127.0.0.1:8000/` |
+| **Bonus** | Interactive **130-pt Judge Evaluation Console & Live Map UI** at `/` (SSE feed, live telemetry strip, expandable JSON evidence & AI tool-call traces) | Done | Live at https://tomato-live-api-5diu.onrender.com/ |
 
 ---
 
@@ -223,12 +237,12 @@ Includes:
 - Bonus: Route batching, Surge multiplier, Sliding-window rate limiting (`429`)
 
 ### Load Simulator (G2)
-With the server running on `http://127.0.0.1:8000`:
+Run against the live deployment or local server:
 ```bash
-# Default: 200 orders, 100 moving riders
-python scripts/simulate.py --orders 200 --riders 100
+# Against live Render deployment (200 orders, 100 moving riders)
+python scripts/simulate.py --base-url https://tomato-live-api-5diu.onrender.com --orders 200 --riders 100
 
-# Full evaluation scale: 300 orders, 100 riders in 2 minutes
+# Full evaluation scale locally (300 orders, 100 riders in 2 minutes)
 python scripts/simulate.py --base-url http://127.0.0.1:8000 --orders 300 --riders 100 --duration 120
 ```
 
@@ -277,13 +291,13 @@ Copy [`.env.example`](.env.example) to `.env` for local runs. No real secrets ar
 
 No hardcoded production accounts are shipped in the database. Use either option below to obtain JWT tokens immediately:
 
-### Option 1: Instant Bulk Actors (Eval Hook — when `ENABLE_EVAL_HOOKS=true`)
+### Option 1: Instant Bulk Actors (Eval Hook — enabled on live deployment)
 ```bash
-curl -X POST http://127.0.0.1:8000/api/eval/actors \
+curl -X POST https://tomato-live-api-5diu.onrender.com/api/eval/actors \
   -H "Content-Type: application/json" \
   -d '{"riders": 2, "restaurants": 1, "customers": 1, "near": {"lat": 12.9716, "lng": 77.5946}, "rider_capacity": 2}'
 ```
-Returns ready-to-use `id`, `token` (JWT), and `capacity` for every actor.
+Returns ready-to-use `id`, `token` (JWT), and `capacity` for every actor. *(Use `http://127.0.0.1:8000` when testing locally.)*
 
 ### Option 2: Standard Register & Login (`/api/auth/register` → `/api/auth/login`)
 Create one test account per role (password min length: 6):
@@ -297,12 +311,12 @@ Create one test account per role (password min length: 6):
 
 ```bash
 # Register admin (example)
-curl -X POST http://127.0.0.1:8000/api/auth/register \
+curl -X POST https://tomato-live-api-5diu.onrender.com/api/auth/register \
   -H "Content-Type: application/json" \
   -d '{"email":"admin@tomato.test","password":"TestPass123!","name":"Ops Admin","role":"admin"}'
 
 # Log in with any registered account
-curl -X POST http://127.0.0.1:8000/api/auth/login \
+curl -X POST https://tomato-live-api-5diu.onrender.com/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"admin@tomato.test","password":"TestPass123!"}'
 ```
@@ -314,6 +328,6 @@ curl -X POST http://127.0.0.1:8000/api/auth/login \
 | Phase | Tool / Assistant | What Was Assisted | How It Was Verified |
 |---|---|---|---|
 | Architecture & scaffolding | Antigravity AI coding assistant | Designed FastAPI modular monolith, SQLAlchemy ORM models, partial unique indexes, Redis GEO/Queue/PubSub adapter, and `ARCHITECTURE.md` | Reviewed route schema, DB constraints, and state transitions manually |
-| Core backend & bonus features | Antigravity AI coding assistant | Implemented M1–M7 APIs, async dispatch engine, atomic accept CAS logic, SSE/WebSocket gateways, HMAC webhook verification, route batching, surge pricing, rate limiting, and demo map UI | Verified via `pytest -v` (`15/15` passing) and live end-to-end HTTP/SSE/WS checks (`11/11` passing) |
-| Bug discovery & hardening | Antigravity AI coding assistant | Identified and fixed FK flush ordering (`eval_hooks.py`, `orders.py`), nested DB session pool deadlock (`dispatch.py`), Redis 3.0.504 compatibility (`store.py`), surge cache on hot write path (`surge.py`), and simulator proxy handling (`simulate.py`) | Re-ran live server + real Redis benchmark (`60/60` delivered, `0` errors), 100-rider/150-order HTTP concurrency run (`150/150` delivered, `0` errors), and full `pytest` suite (`15 passed in 8.52s`) |
-| Runtime AI support feature | App-level (`app/services/ai_support.py`) | Optional OpenAI tool-calling integration with strict grounding guardrail and zero-key deterministic tool-calling fallback | Tested against `PLACED` (unpaid), `ACCEPTED` (prep delay), `READY` (no riders), and `PICKED_UP` states with `tool_calls` trace assertions |
+| Core backend & bonus features | Antigravity AI coding assistant | Implemented M1–M7 APIs, async dispatch engine, atomic accept CAS logic, SSE/WebSocket gateways, HMAC webhook verification, route batching, surge pricing, rate limiting, and the 130-pt Judge Evaluation Console & Live Map UI | Verified via `pytest -v` (`18/18` passing), live end-to-end HTTP/SSE/WS checks (`11/11` passing), and interactive live dashboard checks |
+| Bug discovery & hardening | Antigravity AI coding assistant | Identified and fixed FK flush ordering (`eval_hooks.py`, `orders.py`), nested DB session pool deadlock (`dispatch.py`), Redis 3.0.504 compatibility (`store.py`), Render `sqlalchemy[asyncio]`/`greenlet` install (`requirements.txt`), CI `pythonpath` (`pyproject.toml`, `ci.yml`), surge cache (`surge.py`), non-starving batch fallback (`dispatch.py`), intent-aware AI answers for `DELIVERED`/multi-intent queries (`ai_support.py`), and simulator proxy handling (`simulate.py`) | Re-ran live server + real Redis benchmark (`60/60` delivered, `0` errors), 100-rider/150-order HTTP concurrency run (`150/150` delivered, `0` errors), JS syntax check, and full `pytest` suite (`18 passed in 8.33s`) |
+| Runtime AI support feature | App-level (`app/services/ai_support.py`) | Optional OpenAI tool-calling integration with strict grounding guardrail and zero-key intent-aware deterministic tool-calling fallback | Tested against `PLACED` (unpaid), `ACCEPTED` (prep delay), `READY` (no riders / offer timeout), `PICKED_UP` (rider offline), and `DELIVERED` (6 distinct questions) with `tool_calls` trace assertions |
