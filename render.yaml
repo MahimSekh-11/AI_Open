@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: tomato-live-api
+    env: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: ENABLE_EVAL_HOOKS
+        value: "true"
+      - key: PAYMENT_WEBHOOK_SECRET
+        value: whsec_aiopen_r2_test
+      - key: JWT_SECRET
+        generateValue: true
+      - key: REDIS_URL
+        value: ""
+      - key: DATABASE_URL
+        value: sqlite+aiosqlite:///./tomato_live.db
+      - key: ENABLE_BATCHING
+        value: "true"
+      - key: ENABLE_SURGE
+        value: "true"
+      - key: ENABLE_RATE_LIMIT
+        value: "true"

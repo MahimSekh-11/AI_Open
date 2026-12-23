@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tomato Live — Dispatch & Realtime Tracking</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131926;
+      --panel-2: #192233;
+      --border: #263248;
+      --text: #eef2ff;
+      --muted: #94a3b8;
+      --accent: #ef4444;
+      --accent-2: #f97316;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --blue: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 24px;
+      background: rgba(19, 25, 38, 0.92);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.15rem; }
+    .dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 12px var(--accent);
+      animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.25); opacity: 0.7; }
+    }
+    .badges { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .badge {
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ok { color: var(--green); border-color: rgba(16, 185, 129, 0.35); }
+    .badge.surge { color: var(--amber); border-color: rgba(245, 158, 11, 0.4); }
+    .btn {
+      cursor: pointer;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 15px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: white;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      transition: transform 0.12s ease, opacity 0.15s ease;
+    }
+    .btn:hover { opacity: 0.92; transform: translateY(-1px); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+    .btn.secondary {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 16px;
+      padding: 16px 24px 24px;
+      min-height: 0;
+    }
+    @media (max-width: 960px) {
+      main { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+    #map { height: 520px; width: 100%; background: #0d1320; }
+    .map-footer {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      padding: 12px 16px;
+      background: var(--panel-2);
+      border-top: 1px solid var(--border);
+    }
+    .kpi { display: flex; flex-direction: column; gap: 3px; }
+    .kpi .label { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .val { font-size: 1.05rem; font-weight: 700; color: var(--text); }
+    .side { display: flex; flex-direction: column; gap: 16px; }
+    .steps {
+      display: flex;
+      gap: 6px;
+      padding: 12px 16px;
+      flex-wrap: wrap;
+    }
+    .step {
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: var(--panel-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .step.active { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border-color: var(--accent); }
+    .step.done { background: rgba(16, 185, 129, 0.16); color: var(--green); border-color: rgba(16,185,129,0.4); }
+    .feed {
+      padding: 12px 16px;
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.76rem;
+    }
+    .feed-item {
+      padding: 7px 10px;
+      border-radius: 7px;
+      background: var(--panel-2);
+      border-left: 3px solid var(--blue);
+      line-height: 1.4;
+      color: #cbd5e1;
+      word-break: break-word;
+    }
+    .feed-item.status { border-left-color: var(--green); }
+    .feed-item.dispatch { border-left-color: var(--amber); }
+    .feed-item.payment { border-left-color: #a78bfa; }
+    .ai-box { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+    .ai-row { display: flex; gap: 8px; }
+    input[type="text"] {
+      flex: 1;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--accent-2); }
+    .ai-reply {
+      background: #0d1320;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 11px 12px;
+      font-size: 0.84rem;
+      line-height: 1.48;
+      color: #e2e8f0;
+      min-height: 82px;
+    }
+    .ai-meta {
+      margin-top: 8px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+    .pill {
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--blue);
+      font-weight: 600;
+    }
+    .quick-qs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .quick-q {
+      font-size: 0.74rem;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .quick-q:hover { color: var(--text); border-color: var(--accent-2); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="dot"></span>
+      <span>Tomato Live</span>
+      <span style="color:var(--muted);font-weight:400;font-size:0.86rem;">Dispatch &amp; Tracking Console</span>
+    </div>
+    <div class="badges">
+      <span id="healthBadge" class="badge ok">Checking...</span>
+      <span id="surgeBadge" class="badge surge">Surge: 1.0x</span>
+      <a class="btn secondary" href="/docs" target="_blank">OpenAPI /docs</a>
+      <button id="demoBtn" class="btn" onclick="runLiveDemo()">Run Live Order Demo</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="card-header">
+        <span>Live City Map (SSE Stream)</span>
+        <span id="orderIdLabel" style="color:var(--muted);font-family:monospace;font-size:0.8rem;">No active order</span>
+      </div>
+      <div id="map"></div>
+      <div class="map-footer">
+        <div class="kpi"><span class="label">Status</span><span id="kpiStatus" class="val">—</span></div>
+        <div class="kpi"><span class="label">ETA</span><span id="kpiEta" class="val">—</span></div>
+        <div class="kpi"><span class="label">Distance</span><span id="kpiDist" class="val">—</span></div>
+        <div class="kpi"><span class="label">Payment</span><span id="kpiPay" class="val">—</span></div>
+      </div>
+    </section>
+
+    <aside class="side">
+      <div class="card">
+        <div class="card-header"><span>Order Lifecycle</span><span id="riderLabel" style="color:var(--muted);font-size:0.78rem;"></span></div>
+        <div class="steps" id="stepsRow">
+          <span class="step" data-s="PLACED">PLACED</span>
+          <span class="step" data-s="ACCEPTED">ACCEPTED</span>
+          <span class="step" data-s="READY">READY</span>
+          <span class="step" data-s="PICKED_UP">PICKED_UP</span>
+          <span class="step" data-s="DELIVERED">DELIVERED</span>
+        </div>
+        <div class="card-header" style="border-top:1px solid var(--border);">
+          <span>Realtime SSE Event Feed</span>
+          <span id="eventCount" style="color:var(--muted);font-size:0.78rem;">0 events</span>
+        </div>
+        <div class="feed" id="eventFeed">
+          <div class="feed-item">Click <strong>Run Live Order Demo</strong> to spawn actors, pay via signed webhook, trigger async dispatch, and watch the rider move live via SSE.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span>AI Order Support (Tool-Calling Grounded)</span>
+          <span id="providerTag" style="color:var(--blue);font-size:0.74rem;"></span>
+        </div>
+        <div class="ai-box">
+          <div class="quick-qs">
+            <button class="quick-q" onclick="askPreset('Where is my order?')">Where is my order?</button>
+            <button class="quick-q" onclick="askPreset('Why is it late?')">Why is it late?</button>
+            <button class="quick-q" onclick="askPreset('Has payment succeeded?')">Has payment succeeded?</button>
+          </div>
+          <div class="ai-row">
+            <input id="aiQuestion" type="text" placeholder="Ask about the active order..." value="Where is my order?" />
+            <button id="askBtn" class="btn secondary" onclick="askSupport()" disabled>Ask</button>
+          </div>
+          <div id="aiReply" class="ai-reply">Run a demo order first (or paste an active order token) to query real-time grounded AI support.</div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const BASE = { lat: 12.9716, lng: 77.5946 };
+    const map = L.map("map").setView([BASE.lat, BASE.lng], 14);
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+      attribution: "&copy; OpenStreetMap &copy; CARTO",
+      maxZoom: 19,
+    }).addTo(map);
+
+    let restMarker = null, dropMarker = null, riderMarker = null, routeLine = null;
+    let activeOrder = null, activeCustomerToken = null, activeSource = null, feedCounter = 0;
+
+    function makeIcon(color, label) {
+      return L.divIcon({
+        className: "",
+        html: `<div style="background:${color};color:#fff;font-weight:700;font-size:11px;padding:4px 7px;border-radius:999px;border:2px solid #fff;box-shadow:0 2px 10px rgba(0,0,0,.5);white-space:nowrap;">${label}</div>`,
+        iconAnchor: [16, 14],
+      });
+    }
+
+    function addFeed(eventName, text, cls = "") {
+      feedCounter++;
+      document.getElementById("eventCount").textContent = `${feedCounter} events`;
+      const feed = document.getElementById("eventFeed");
+      const div = document.createElement("div");
+      div.className = `feed-item ${cls}`;
+      const ts = new Date().toLocaleTimeString();
+      div.textContent = `[${ts}] ${eventName}: ${text}`;
+      feed.prepend(div);
+    }
+
+    function updateSteps(status) {
+      const order = ["PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED"];
+      const idx = order.indexOf(status);
+      document.querySelectorAll(".step").forEach(el => {
+        const s = el.dataset.s;
+        const si = order.indexOf(s);
+        el.classList.remove("active", "done");
+        if (si >= 0 && idx >= 0) {
+          if (si < idx || status === "DELIVERED") el.classList.add("done");
+          else if (si === idx) el.classList.add("active");
+        }
+      });
+    }
+
+    async function refreshHealth() {
+      try {
+        const [h, s] = await Promise.all([
+          fetch("/health").then(r => r.json()),
+          fetch("/api/ops/surge").then(r => r.json()),
+        ]);
+        document.getElementById("healthBadge").textContent = `Live • Store: ${h.store_backend}`;
+        document.getElementById("surgeBadge").textContent = `Surge: ${s.multiplier}x (${s.level})`;
+      } catch (e) {
+        document.getElementById("healthBadge").textContent = "Offline";
+      }
+    }
+    refreshHealth();
+    setInterval(refreshHealth, 5000);
+
+    async function hmacSha256Hex(secret, message) {
+      const enc = new TextEncoder();
+      const key = await crypto.subtle.importKey(
+        "raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+      );
+      const sig = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+      return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    function connectSSE(orderId, token) {
+      if (activeSource) activeSource.close();
+      const es = new EventSource(`/api/orders/${orderId}/track?token=${encodeURIComponent(token)}`);
+      activeSource = es;
+
+      const handle = (name, cls) => (ev) => {
+        const msg = JSON.parse(ev.data);
+        const d = msg.data || {};
+        if (name === "snapshot") {
+          document.getElementById("kpiStatus").textContent = d.status;
+          document.getElementById("kpiPay").textContent = d.payment_status;
+          document.getElementById("kpiEta").textContent = d.eta_minutes != null ? `${d.eta_minutes} min` : "—";
+          updateSteps(d.status);
+          addFeed("snapshot", `status=${d.status} total=₹${d.total}`, "status");
+        } else if (name === "status.changed") {
+          document.getElementById("kpiStatus").textContent = d.status;
+          if (d.eta_minutes != null) document.getElementById("kpiEta").textContent = `${d.eta_minutes} min`;
+          updateSteps(d.status);
+          addFeed("status.changed", `${d.from_status || ""} → ${d.status}`, "status");
+        } else if (name === "payment.succeeded") {
+          document.getElementById("kpiPay").textContent = "PAID";
+          addFeed("payment.succeeded", `Verified webhook ₹${d.amount}`, "payment");
+        } else if (name === "dispatch.offered") {
+          addFeed("dispatch.offered", `Offered to ${d.rider_id} (${d.distance_km} km away)`, "dispatch");
+        } else if (name === "dispatch.assigned") {
+          document.getElementById("riderLabel").textContent = `Rider: ${d.rider_id}`;
+          if (d.eta) {
+            document.getElementById("kpiEta").textContent = `${d.eta.eta_minutes} min`;
+            document.getElementById("kpiDist").textContent = `${d.eta.distance_remaining_km} km`;
+          }
+          addFeed("dispatch.assigned", `Assigned ${d.rider_id}${d.batch_id ? " [BATCHED]" : ""}`, "dispatch");
+        } else if (name === "rider.location") {
+          const latlng = [d.lat, d.lng];
+          if (!riderMarker) riderMarker = L.marker(latlng, { icon: makeIcon("#38bdf8", "🛵 Rider") }).addTo(map);
+          else riderMarker.setLatLng(latlng);
+          if (d.eta) {
+            document.getElementById("kpiEta").textContent = `${d.eta.eta_minutes} min`;
+            document.getElementById("kpiDist").textContent = `${d.eta.distance_remaining_km} km`;
+          }
+          addFeed("rider.location", `(${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}) ETA ${d.eta?.eta_minutes}m`);
+        }
+      };
+
+      ["snapshot", "status.changed", "payment.succeeded", "dispatch.offered", "dispatch.assigned", "rider.location"]
+        .forEach(evName => {
+          const cls = evName.startsWith("status") || evName === "snapshot" ? "status"
+            : evName.startsWith("dispatch") ? "dispatch"
+            : evName.startsWith("payment") ? "payment" : "";
+          es.addEventListener(evName, handle(evName, cls));
+        });
+    }
+
+    async function runLiveDemo() {
+      const btn = document.getElementById("demoBtn");
+      btn.disabled = true;
+      feedCounter = 0;
+      document.getElementById("eventFeed").innerHTML = "";
+      document.getElementById("kpiDist").textContent = "—";
+      document.getElementById("riderLabel").textContent = "";
+      if (restMarker) map.removeLayer(restMarker);
+      if (dropMarker) map.removeLayer(dropMarker);
+      if (riderMarker) { map.removeLayer(riderMarker); riderMarker = null; }
+      if (routeLine) map.removeLayer(routeLine);
+
+      try {
+        // 1. Create actors via eval hook
+        const actorsResp = await fetch("/api/eval/actors", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ riders: 3, restaurants: 1, customers: 1, near: BASE, rider_capacity: 2 }),
+        });
+        if (!actorsResp.ok) throw new Error("Eval hooks disabled. Set ENABLE_EVAL_HOOKS=true.");
+        const actors = await actorsResp.json();
+        const rest = actors.restaurants[0];
+        const cust = actors.customers[0];
+        const riders = actors.riders;
+        activeCustomerToken = cust.token;
+
+        const drop = { lat: BASE.lat + 0.014, lng: BASE.lng + 0.018 };
+        restMarker = L.marker([BASE.lat, BASE.lng], { icon: makeIcon("#f97316", "Kitchen") }).addTo(map);
+        dropMarker = L.marker([drop.lat, drop.lng], { icon: makeIcon("#10b981", "Customer") }).addTo(map);
+        routeLine = L.polyline([[BASE.lat, BASE.lng], [drop.lat, drop.lng]], { color: "#475569", dashArray: "6,6" }).addTo(map);
+        map.fitBounds(routeLine.getBounds().pad(0.35));
+
+        // 2. Seed rider locations at varying distances
+        const riderStarts = [
+          { lat: BASE.lat - 0.008, lng: BASE.lng - 0.007 },
+          { lat: BASE.lat - 0.025, lng: BASE.lng + 0.020 },
+          { lat: BASE.lat + 0.032, lng: BASE.lng - 0.018 },
+        ];
+        for (let i = 0; i < riders.length; i++) {
+          await fetch(`/api/riders/${riders[i].id}/location`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${riders[i].token}` },
+            body: JSON.stringify({ ...riderStarts[i], speed_mps: 8.5 }),
+          });
+        }
+
+        // 3. Place order idempotently
+        const orderResp = await fetch("/api/orders", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cust.token}`,
+            "Idempotency-Key": `demo-${Date.now()}`,
+          },
+          body: JSON.stringify({
+            restaurant_id: rest.id,
+            items: [{ name: "Margherita Pizza", quantity: 1, price: 299 }],
+            dropoff: drop,
+          }),
+        });
+        const order = await orderResp.json();
+        activeOrder = order;
+        document.getElementById("orderIdLabel").textContent = order.id;
+        document.getElementById("askBtn").disabled = false;
+
+        // 4. Subscribe SSE immediately
+        connectSSE(order.id, cust.token);
+        await sleep(700);
+
+        // 5. Simulate signed payment webhook (exact HMAC-SHA256 protocol)
+        const rawBody = JSON.stringify({
+          id: `pay_${Date.now()}`,
+          type: "payment.succeeded",
+          data: { order_id: order.id, amount: order.total },
+        });
+        const ts = Math.floor(Date.now() / 1000);
+        const v1 = await hmacSha256Hex("whsec_aiopen_r2_test", `${ts}.${rawBody}`);
+        await fetch("/api/payments/webhook", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Signature": `t=${ts},v1=${v1}` },
+          body: rawBody,
+        });
+        await sleep(800);
+
+        // 6. Restaurant accepts & marks READY (triggers async dispatch queue!)
+        await fetch(`/api/orders/${order.id}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${rest.token}` },
+          body: JSON.stringify({ status: "ACCEPTED" }),
+        });
+        await sleep(900);
+        await fetch(`/api/orders/${order.id}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${rest.token}` },
+          body: JSON.stringify({ status: "READY" }),
+        });
+
+        // 7. Wait for async dispatch worker to offer to nearest rider
+        let assignedRider = null, assignedOffer = null;
+        for (let t = 0; t < 20; t++) {
+          await sleep(300);
+          for (const r of riders) {
+            const offData = await fetch(`/api/riders/${r.id}/offers`, {
+              headers: { Authorization: `Bearer ${r.token}` },
+            }).then(res => res.json());
+            if (offData.offers && offData.offers.length) {
+              assignedRider = r;
+              assignedOffer = offData.offers[0];
+              break;
+            }
+          }
+          if (assignedOffer) break;
+        }
+        if (!assignedOffer) throw new Error("No dispatch offer received in time.");
+
+        await fetch(`/api/riders/${assignedRider.id}/offers/${assignedOffer.offer_id}/accept`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${assignedRider.token}` },
+        });
+        await sleep(600);
+
+        // 8. Move rider to restaurant
+        const start = riderStarts[riders.indexOf(assignedRider)];
+        for (let step = 1; step <= 4; step++) {
+          const frac = step / 4;
+          await fetch(`/api/riders/${assignedRider.id}/location`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${assignedRider.token}` },
+            body: JSON.stringify({
+              lat: start.lat + (BASE.lat - start.lat) * frac,
+              lng: start.lng + (BASE.lng - start.lng) * frac,
+              speed_mps: 9.0,
+            }),
+          });
+          await sleep(650);
+        }
+
+        // 9. Pick up & ride to customer
+        await fetch(`/api/orders/${order.id}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${assignedRider.token}` },
+          body: JSON.stringify({ status: "PICKED_UP" }),
+        });
+        for (let step = 1; step <= 6; step++) {
+          const frac = step / 6;
+          await fetch(`/api/riders/${assignedRider.id}/location`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${assignedRider.token}` },
+            body: JSON.stringify({
+              lat: BASE.lat + (drop.lat - BASE.lat) * frac,
+              lng: BASE.lng + (drop.lng - BASE.lng) * frac,
+              speed_mps: 9.5,
+            }),
+          });
+          await sleep(750);
+        }
+
+        // 10. Deliver order
+        await fetch(`/api/orders/${order.id}/status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${assignedRider.token}` },
+          body: JSON.stringify({ status: "DELIVERED" }),
+        });
+      } catch (err) {
+        addFeed("error", err.message, "dispatch");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function askPreset(q) {
+      document.getElementById("aiQuestion").value = q;
+      if (activeOrder) askSupport();
+    }
+
+    async function askSupport() {
+      if (!activeOrder || !activeCustomerToken) return;
+      const q = document.getElementById("aiQuestion").value.trim();
+      if (!q) return;
+      const replyEl = document.getElementById("aiReply");
+      replyEl.textContent = "Querying live tools...";
+      try {
+        const res = await fetch("/api/support/ask", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${activeCustomerToken}`,
+          },
+          body: JSON.stringify({ order_id: activeOrder.id, question: q }),
+        });
+        const data = await res.json();
+        document.getElementById("providerTag").textContent = data.provider || "";
+        const tools = (data.tool_calls || []).map(t => `<span class="pill">${t.tool}</span>`).join("");
+        replyEl.innerHTML = `${data.answer}<div class="ai-meta"><span class="pill">${data.delay_classification?.code || ""}</span>${tools}</div>`;
+      } catch (e) {
+        replyEl.textContent = "Error: " + e.message;
+      }
+    }
+  </script>
+</body>
+</html>
