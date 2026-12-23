@@ -361,6 +361,7 @@ class DispatchEngine:
                                     existing_orders_by_rider.setdefault(ao.rider_id, []).append(ao)
 
                     scored_candidates = []
+                    fallback_candidates = []
                     for rec in eligible_recs:
                         rider = rider_rows.get(rec.rider_id)
                         if rider is None:
@@ -385,7 +386,6 @@ class DispatchEngine:
                             rider_orders = existing_orders_by_rider.get(rider.id, [])
                             best_batch = None
                             for existing in rider_orders:
-                                # Only batch orders that haven't drifted far away from pickup
                                 pickup_sep, detour_km = estimate_batch_detour_km(
                                     (existing.pickup_lat, existing.pickup_lng),
                                     (existing.dropoff_lat, existing.dropoff_lng),
@@ -399,6 +399,11 @@ class DispatchEngine:
                                     if best_batch is None or detour_km < best_batch[1]:
                                         best_batch = (existing.id, detour_km)
                             if best_batch is None:
+                                # Keep as fallback under heavy load so orders never starve
+                                # when a rider still has free carrying capacity.
+                                fallback_candidates.append(
+                                    (dist_km + 1.2 + pending_cnt * 0.4, dist_km, rider, rec, None)
+                                )
                                 continue
                             batch_order_id = best_batch[0]
                             detour_km = best_batch[1]
@@ -420,6 +425,10 @@ class DispatchEngine:
                     if scored_candidates:
                         scored_candidates.sort(key=lambda x: (x[0], x[1]))
                         candidate = scored_candidates[0]
+                        break
+                    if fallback_candidates and radius_km == search_sequence[-1]:
+                        fallback_candidates.sort(key=lambda x: (x[0], x[1]))
+                        candidate = fallback_candidates[0]
                         break
 
                 if candidate is None:

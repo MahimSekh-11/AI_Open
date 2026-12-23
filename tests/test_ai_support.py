@@ -111,3 +111,93 @@ async def test_ai_support_grounded_answers_and_delay_classification(test_env):
     assert d3["grounding"]["status"] == "READY"
     assert d3["delay_classification"]["code"] == "NO_RIDERS_AVAILABLE"
     assert "READY" in d3["answer"]
+
+
+@pytest.mark.asyncio
+async def test_ai_support_rider_offline_and_offer_timeout_delays(test_env):
+    client = test_env["client"]
+    db = test_env["db"]
+    store = test_env["store"]
+
+    actors = (
+        await client.post(
+            "/api/eval/actors",
+            json={"riders": 1, "restaurants": 1, "customers": 1, "near": {"lat": 12.9716, "lng": 77.5946}},
+        )
+    ).json()
+    rider, rest, cust = actors["riders"][0], actors["restaurants"][0], actors["customers"][0]
+    await client.post(
+        f"/api/riders/{rider['id']}/location",
+        json={"lat": 12.9718, "lng": 77.5948, "speed_mps": 7.0},
+        headers={"Authorization": f"Bearer {rider['token']}"},
+    )
+
+    order = (
+        await client.post(
+            "/api/orders",
+            json={"restaurant_id": rest["id"], "items": [{"name": "Samosa", "qty": 2, "unit_price": 40}]},
+            headers={"Authorization": f"Bearer {cust['token']}", "Idempotency-Key": "ai-off-1"},
+        )
+    ).json()
+    oid = order["id"]
+    raw = json.dumps(
+        {"id": "pay_ai_off", "type": "payment.succeeded", "data": {"order_id": oid, "amount": order["total"]}}
+    ).encode()
+    await client.post(
+        "/api/payments/webhook",
+        content=raw,
+        headers={"Content-Type": "application/json", "X-Signature": sign_webhook_payload("whsec_aiopen_r2_test", raw)},
+    )
+    await client.post(
+        f"/api/orders/{oid}/status",
+        json={"status": "ACCEPTED"},
+        headers={"Authorization": f"Bearer {rest['token']}"},
+    )
+    await client.post(
+        f"/api/orders/{oid}/status",
+        json={"status": "READY"},
+        headers={"Authorization": f"Bearer {rest['token']}"},
+    )
+
+    # Simulate an expired dispatch offer -> DISPATCH_OFFER_TIMEOUT
+    from app.models import DispatchOffer, new_id
+    from app.state_machine import OfferStatus
+
+    async with db.write_tx() as session:
+        session.add(
+            DispatchOffer(
+                id=new_id("off"),
+                order_id=oid,
+                rider_id=rider["id"],
+                status=OfferStatus.EXPIRED.value,
+                attempt_number=1,
+                distance_km=0.2,
+                score=0.2,
+                expires_at=utcnow() - timedelta(seconds=35),
+            )
+        )
+
+    ask_timeout = await client.post(
+        "/api/support/ask",
+        json={"order_id": oid, "question": "Why is it late?"},
+        headers={"Authorization": f"Bearer {cust['token']}"},
+    )
+    assert ask_timeout.status_code == 200
+    assert ask_timeout.json()["delay_classification"]["code"] == "DISPATCH_OFFER_TIMEOUT"
+
+    # Assign rider then simulate silence > 60s -> RIDER_OFFLINE
+    async with db.write_tx() as session:
+        await session.execute(
+            update(Order).where(Order.id == oid).values(rider_id=rider["id"], assigned_at=utcnow())
+        )
+    await store.mark_rider_stale_for_test(rider["id"], age_seconds=75.0)
+
+    ask_offline = await client.post(
+        "/api/support/ask",
+        json={"order_id": oid, "question": "Where is my rider and why is it delayed?"},
+        headers={"Authorization": f"Bearer {cust['token']}"},
+    )
+    assert ask_offline.status_code == 200
+    d_off = ask_offline.json()
+    assert d_off["grounding"]["rider_online"] is False
+    assert d_off["delay_classification"]["code"] == "RIDER_OFFLINE"

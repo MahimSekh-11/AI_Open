@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import List
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +22,16 @@ class Settings(BaseSettings):
     # Storage
     database_url: str = "sqlite+aiosqlite:///./tomato_live.db"
     redis_url: str = "redis://localhost:6379/0"
+
+    @field_validator("database_url")
+    @classmethod
+    def normalize_postgres_url(cls, value: str) -> str:
+        # Render / Railway / Heroku supply postgres:// or postgresql://; SQLAlchemy async needs +asyncpg
+        if value.startswith("postgres://"):
+            return "postgresql+asyncpg://" + value[len("postgres://"):]
+        if value.startswith("postgresql://"):
+            return "postgresql+asyncpg://" + value[len("postgresql://"):]
+        return value
 
     # Auth / JWT
     jwt_secret: str = "tomato-live-dev-secret-change-in-production"

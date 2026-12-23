@@ -213,6 +213,48 @@
       cursor: pointer;
     }
     .quick-q:hover { color: var(--text); border-color: var(--accent-2); }
+    .telemetry-bar {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 10px;
+      padding: 10px 24px 0;
+    }
+    @media (max-width: 960px) {
+      .telemetry-bar { grid-template-columns: repeat(3, 1fr); }
+    }
+    .t-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .t-card .t-label { font-size: 0.68rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .t-card .t-val { font-size: 1rem; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+    .t-card .t-val.green { color: var(--green); }
+    .t-card .t-val.blue { color: var(--blue); }
+    details.tool-trace {
+      margin-top: 8px;
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
+    }
+    details.tool-trace summary {
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 0.72rem;
+      font-weight: 600;
+    }
+    details.tool-trace pre {
+      margin-top: 6px;
+      max-height: 140px;
+      overflow: auto;
+      font-size: 0.68rem;
+      color: #93c5fd;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
   </style>
 </head>
 <body>
@@ -229,6 +271,15 @@
       <button id="demoBtn" class="btn" onclick="runLiveDemo()">Run Live Order Demo</button>
     </div>
   </header>
+
+  <section class="telemetry-bar" aria-label="Live Engineering Telemetry">
+    <div class="t-card"><span class="t-label">Online Riders</span><span id="tOnline" class="t-val green">0</span></div>
+    <div class="t-card"><span class="t-label">Assign Latency p50</span><span id="tP50" class="t-val blue">—</span></div>
+    <div class="t-card"><span class="t-label">Route Batches</span><span id="tBatches" class="t-val">0</span></div>
+    <div class="t-card"><span class="t-label">Races Blocked</span><span id="tRaces" class="t-val green">0</span></div>
+    <div class="t-card"><span class="t-label">Late Accepts Rejected</span><span id="tTimeouts" class="t-val">0</span></div>
+    <div class="t-card"><span class="t-label">SQL Write Reduction</span><span id="tWriteSave" class="t-val green">0%</span></div>
+  </section>
 
   <main>
     <section class="card">
@@ -331,18 +382,28 @@
 
     async function refreshHealth() {
       try {
-        const [h, s] = await Promise.all([
+        const [h, sum] = await Promise.all([
           fetch("/health").then(r => r.json()),
-          fetch("/api/ops/surge").then(r => r.json()),
+          fetch("/api/ops/summary").then(r => r.json()),
         ]);
+        const s = sum.surge || {};
+        const d = sum.dispatch || {};
+        const lt = sum.location_telemetry || {};
+        const p50 = d.assignment_latency_ms ? d.assignment_latency_ms.p50 : 0;
         document.getElementById("healthBadge").textContent = `Live • Store: ${h.store_backend}`;
-        document.getElementById("surgeBadge").textContent = `Surge: ${s.multiplier}x (${s.level})`;
+        document.getElementById("surgeBadge").textContent = `Surge: ${s.multiplier ?? 1.0}x (${s.level ?? "NORMAL"})`;
+        document.getElementById("tOnline").textContent = String(sum.online_riders ?? 0);
+        document.getElementById("tP50").textContent = p50 > 0 ? `${p50.toFixed(0)} ms` : "—";
+        document.getElementById("tBatches").textContent = String(d.batches_formed ?? 0);
+        document.getElementById("tRaces").textContent = String(d.races_rejected ?? 0);
+        document.getElementById("tTimeouts").textContent = String(d.expired_accept_rejections ?? 0);
+        document.getElementById("tWriteSave").textContent = `${lt.sql_write_reduction_pct ?? 0}%`;
       } catch (e) {
         document.getElementById("healthBadge").textContent = "Offline";
       }
     }
     refreshHealth();
-    setInterval(refreshHealth, 5000);
+    setInterval(refreshHealth, 3000);
 
     async function hmacSha256Hex(secret, message) {
       const enc = new TextEncoder();
@@ -598,9 +659,11 @@
           body: JSON.stringify({ order_id: activeOrder.id, question: q }),
         });
         const data = await res.json();
+        const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         document.getElementById("providerTag").textContent = data.provider || "";
-        const tools = (data.tool_calls || []).map(t => `<span class="pill">${t.tool}</span>`).join("");
-        replyEl.innerHTML = `${data.answer}<div class="ai-meta"><span class="pill">${data.delay_classification?.code || ""}</span>${tools}</div>`;
+        const tools = (data.tool_calls || []).map(t => `<span class="pill">${esc(t.tool)}</span>`).join("");
+        const traceJson = esc(JSON.stringify(data.tool_calls || [], null, 2));
+        replyEl.innerHTML = `${esc(data.answer || "")}<div class="ai-meta"><span class="pill">${esc(data.delay_classification?.code || "")}</span>${tools}</div><details class="tool-trace"><summary>Inspect grounded tool-call trace (${(data.tool_calls || []).length})</summary><pre>${traceJson}</pre></details>`;
       } catch (e) {
         replyEl.textContent = "Error: " + e.message;
       }

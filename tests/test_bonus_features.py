@@ -178,3 +178,34 @@ async def test_bonus_surge_multiplier_and_rate_limiting(test_env):
     finally:
         os.environ["ENABLE_RATE_LIMIT"] = "false"
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_ops_summary_telemetry_and_postgres_url_normalization(test_env):
+    from app.config import Settings
+
+    s1 = Settings(database_url="postgres://user:pass@host:5432/db")
+    s2 = Settings(database_url="postgresql://user:pass@host:5432/db")
+    assert s1.database_url == "postgresql+asyncpg://user:pass@host:5432/db"
+    assert s2.database_url == "postgresql+asyncpg://user:pass@host:5432/db"
+
+    client = test_env["client"]
+    actors = (
+        await client.post(
+            "/api/eval/actors",
+            json={"riders": 1, "restaurants": 0, "customers": 0, "near": {"lat": 12.97, "lng": 77.59}},
+        )
+    ).json()
+    r = actors["riders"][0]
+    for i in range(4):
+        await client.post(
+            f"/api/riders/{r['id']}/location",
+            json={"lat": 12.97 + i * 0.0001, "lng": 77.59 + i * 0.0001},
+            headers={"Authorization": f"Bearer {r['token']}"},
+        )
+
+    summary = (await client.get("/api/ops/summary")).json()
+    lt = summary["location_telemetry"]
+    assert lt["pings_total"] >= 4
+    assert lt["db_flushes_total"] == 1
+    assert lt["sql_write_reduction_pct"] >= 75.0

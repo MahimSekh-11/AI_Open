@@ -89,6 +89,10 @@ class RealtimeStore:
         self._mem_last_db_flush: Dict[str, float] = {}
         self._lock_guard = asyncio.Lock()
 
+        # Hot-path location write telemetry (answers "how location writes scale")
+        self.location_pings_total: int = 0
+        self.location_db_flushes_total: int = 0
+
     async def connect(self) -> None:
         if not self.redis_url or aioredis is None:
             self.backend_name = "memory"
@@ -135,11 +139,30 @@ class RealtimeStore:
 
     def should_flush_location_to_db(self, rider_id: str, interval_seconds: float) -> bool:
         now = time.monotonic()
-        last = self._mem_last_db_flush.get(rider_id, 0.0)
+        last = self._mem_last_db_flush.get(rider_id)
+        if last is None:
+            # Flush first ping immediately so cold-start fallback coords exist,
+            # then stagger subsequent flush timing per rider to avoid 100-rider DB spikes.
+            self._mem_last_db_flush[rider_id] = now - (hash(rider_id) % max(1, int(interval_seconds * 0.5)))
+            self.location_db_flushes_total += 1
+            return True
         if now - last >= interval_seconds:
             self._mem_last_db_flush[rider_id] = now
+            self.location_db_flushes_total += 1
             return True
         return False
+
+    def location_telemetry(self) -> Dict[str, Any]:
+        pings = self.location_pings_total
+        flushes = self.location_db_flushes_total
+        saved = max(0, pings - flushes)
+        reduction_pct = round((saved / pings) * 100.0, 1) if pings > 0 else 0.0
+        return {
+            "pings_total": pings,
+            "db_flushes_total": flushes,
+            "sql_writes_avoided": saved,
+            "sql_write_reduction_pct": reduction_pct,
+        }
 
     # ------------------------------------------------------------------
     # Rider Locations (GEO + 60s Heartbeat TTL)
@@ -164,6 +187,7 @@ class RealtimeStore:
         )
 
         # Keep in-memory cache warm too (also used if Redis fails mid-flight)
+        self.location_pings_total += 1
         self._mem_locations[rider_id] = record
 
         if self.redis is not None:

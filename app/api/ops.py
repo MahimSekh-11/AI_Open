@@ -51,6 +51,33 @@ async def ops_surge() -> Dict[str, Any]:
         return await compute_surge_snapshot(session)
 
 
+@router.get("/ops/summary")
+async def ops_summary() -> Dict[str, Any]:
+    """Public aggregate telemetry summary (no PII) for the live demo console."""
+    store = get_store()
+    engine = get_dispatch_engine()
+    db = get_db()
+    async with db.session() as session:
+        surge = await compute_surge_snapshot(session, store, use_cache=True)
+    snap = engine.metrics.snapshot()
+    return {
+        "store_backend": store.backend_name,
+        "online_riders": await store.count_online_riders(),
+        "queue_depth": await store.queue_depth(),
+        "surge": surge,
+        "location_telemetry": store.location_telemetry(),
+        "dispatch": {
+            "offers_created": snap["offers_created"],
+            "offers_accepted": snap["offers_accepted"],
+            "batches_formed": snap["batches_formed"],
+            "races_rejected": snap["races_rejected"],
+            "capacity_rejections": snap["capacity_rejections"],
+            "expired_accept_rejections": snap["expired_accept_rejections"],
+            "assignment_latency_ms": snap["assignment_latency_ms"],
+        },
+    }
+
+
 @router.get("/ops/metrics")
 async def ops_metrics(
     _actor: CurrentActor = Depends(require_roles(Role.ADMIN)),
@@ -89,6 +116,7 @@ async def ops_metrics(
         "pending_offers": pending_offers,
         "orders_by_status": order_counts,
         "surge": surge,
+        "location_telemetry": store.location_telemetry(),
         "dispatch": engine.metrics.snapshot(),
     }
 
