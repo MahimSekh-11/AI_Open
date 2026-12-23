@@ -88,12 +88,18 @@ class SupportTools:
             "order_id": order.id,
             "status": order.status,
             "payment_status": order.payment_status,
+            "payment_ref": order.payment_ref,
+            "items": order.items,
+            "subtotal": round(float(order.subtotal), 2),
+            "delivery_fee": round(float(order.delivery_fee), 2),
+            "surge_multiplier": round(float(order.surge_multiplier), 2),
             "total": round(float(order.total), 2),
             "rider_id": order.rider_id,
             "batch_id": order.batch_id,
             "dispatch_attempts": order.dispatch_attempts,
             "age_minutes": age_minutes,
             "created_at": iso_utc(order.created_at),
+            "paid_at": iso_utc(order.paid_at),
             "accepted_at": iso_utc(order.accepted_at),
             "ready_at": iso_utc(order.ready_at),
             "assigned_at": iso_utc(order.assigned_at),
@@ -441,63 +447,213 @@ def _synthesize_grounded_answer(
     dispatch_info: Dict[str, Any],
     delay: Dict[str, Any],
 ) -> str:
-    """Compose a concise, strictly grounded answer directly from tool outputs."""
+    """Compose a question-specific, strictly grounded answer directly from tool outputs."""
     q = question.lower()
     st = status_info["status"]
     oid = status_info["order_id"]
     eta_min = rider_info.get("eta_minutes")
+    eta_at = rider_info.get("estimated_arrival_at")
     dist_km = rider_info.get("distance_remaining_km")
     rider_id = status_info.get("rider_id")
     online = rider_info.get("rider_online", False)
+    loc = rider_info.get("rider_location")
+    pay_status = status_info.get("payment_status", "PENDING")
+    pay_ref = status_info.get("payment_ref")
+    paid_at = status_info.get("paid_at")
+    total = status_info.get("total")
+    subtotal = status_info.get("subtotal")
+    delivery_fee = status_info.get("delivery_fee")
+    surge_mult = status_info.get("surge_multiplier", 1.0)
+    items = status_info.get("items") or []
 
-    if st == OrderStatus.DELIVERED.value:
-        return (
-            f"Order {oid} has status DELIVERED (delivered at {status_info['delivered_at']}). "
-            f"Delay classification: {delay['label']} ({delay['code']})."
-        )
-    if st == OrderStatus.CANCELLED.value:
-        reason = f" Reason: {status_info['cancellation_reason']}." if status_info.get("cancellation_reason") else ""
-        return f"Order {oid} has status CANCELLED.{reason}"
+    # Intent detection (supports multi-intent questions cleanly)
+    asks_payment = any(w in q for w in ("pay", "paid", "payment", "charge", "webhook", "receipt", "refund", "transaction"))
+    asks_bill = any(w in q for w in ("total", "price", "cost", "bill", "amount", "how much", "item", "food", "dish", "ordered", "menu"))
+    asks_rider = any(w in q for w in ("rider", "driver", "partner", "who", "gps", "coord", "online", "offline", "ping", "batch"))
+    asks_eta = any(w in q for w in ("eta", "when", "how long", "arrive", "arrival", "time left", "minutes", "deliver at"))
+    asks_delay = any(w in q for w in ("late", "delay", "why", "slow", "taking long", "wait", "stuck", "issue", "problem"))
+    asks_dispatch = any(w in q for w in ("dispatch", "offer", "attempt", "assign", "expire", "decline", "queue", "nearby"))
+    asks_timeline = any(w in q for w in ("timeline", "history", "event", "step", "log", "happened"))
+    asks_cancel = any(w in q for w in ("cancel",))
+    asks_where = any(w in q for w in ("where", "status", "track", "state", "progress", "update"))
 
-    parts: List[str] = [f"Your order ({oid}) is currently in status {st}."]
+    has_specific_intent = any(
+        (asks_payment, asks_bill, asks_rider, asks_eta, asks_delay, asks_dispatch, asks_timeline, asks_cancel, asks_where)
+    )
+    if not has_specific_intent:
+        asks_where = True
 
-    if st == OrderStatus.PLACED.value:
-        parts.append(f"Payment status is {status_info['payment_status']}.")
-        if status_info["payment_status"] != "PAID":
-            parts.append("The restaurant will accept it as soon as payment succeeds.")
+    parts: List[str] = []
+
+    # Payment intent
+    if asks_payment:
+        if pay_status == "PAID":
+            ref_txt = f" (ref: {pay_ref})" if pay_ref else ""
+            time_txt = f" at {paid_at}" if paid_at else ""
+            parts.append(
+                f"Yes — payment for order {oid} succeeded (payment_status: PAID){ref_txt}{time_txt} "
+                f"for ₹{total:.2f}. Current order status is {st}."
+            )
         else:
-            parts.append("Waiting for the restaurant to confirm and accept your order.")
-    elif st == OrderStatus.ACCEPTED.value:
-        parts.append(f"The restaurant is preparing your food (placed {status_info['age_minutes']} min ago).")
-        if eta_min is not None:
-            parts.append(f"Current estimated ETA is about {eta_min} minutes.")
-    elif st == OrderStatus.READY.value:
+            parts.append(
+                f"Payment for order {oid} has NOT succeeded yet (payment_status: {pay_status}, "
+                f"amount due: ₹{total:.2f}). Current order status is {st}."
+            )
+
+    # Bill / items intent
+    if asks_bill:
+        if items:
+            items_txt = ", ".join(f"{it.get('quantity', 1)}× {it.get('name', 'Item')}" for it in items)
+            parts.append(
+                f"Order {oid} ({st}) includes: {items_txt}. "
+                f"Subtotal: ₹{subtotal:.2f}, delivery fee: ₹{delivery_fee:.2f} "
+                f"(surge {surge_mult}×), total: ₹{total:.2f}."
+            )
+        else:
+            parts.append(f"Order {oid} ({st}) has total ₹{total:.2f}.")
+
+    # Cancel intent
+    if asks_cancel:
+        if st == OrderStatus.CANCELLED.value:
+            reason = f" Reason: {status_info['cancellation_reason']}." if status_info.get("cancellation_reason") else ""
+            parts.append(f"Order {oid} is already CANCELLED (at {status_info.get('cancelled_at')}).{reason}")
+        elif st in (OrderStatus.PLACED.value, OrderStatus.ACCEPTED.value):
+            parts.append(
+                f"Order {oid} is currently {st} and is eligible for cancellation via "
+                f"POST /api/orders/{oid}/status with status=CANCELLED."
+            )
+        else:
+            parts.append(
+                f"Order {oid} is currently {st} and cannot be cancelled by a customer "
+                f"(only PLACED or ACCEPTED orders may be cancelled by customers)."
+            )
+
+    # Where / Status intent
+    if asks_where and not (asks_payment and len(parts) > 0 and not any(w in q for w in ("where", "track", "progress"))):
+        if st == OrderStatus.DELIVERED.value:
+            parts.append(f"Order {oid} has been DELIVERED (at {status_info.get('delivered_at')}).")
+        elif st == OrderStatus.CANCELLED.value:
+            reason = f" Reason: {status_info['cancellation_reason']}." if status_info.get("cancellation_reason") else ""
+            parts.append(f"Order {oid} has status CANCELLED (at {status_info.get('cancelled_at')}).{reason}")
+        elif st == OrderStatus.PLACED.value:
+            next_step = (
+                "The restaurant will accept it once payment succeeds."
+                if pay_status != "PAID"
+                else "Waiting for the restaurant to confirm and accept your order."
+            )
+            parts.append(f"Your order ({oid}) is currently PLACED (payment_status: {pay_status}). {next_step}")
+        elif st == OrderStatus.ACCEPTED.value:
+            parts.append(
+                f"Your order ({oid}) is ACCEPTED — the restaurant is preparing your food "
+                f"(placed {status_info['age_minutes']} min ago)."
+            )
+            if eta_min is not None and not asks_eta:
+                parts.append(f"Estimated ETA is about {eta_min} minutes.")
+        elif st == OrderStatus.READY.value:
+            if not rider_id:
+                parts.append(
+                    f"Your order ({oid}) is READY and we are assigning a rider "
+                    f"({dispatch_info['dispatch_wait_seconds']:.0f}s elapsed, "
+                    f"{dispatch_info['total_offers']} offer attempt(s), "
+                    f"{dispatch_info['nearby_online_riders_10km']} online rider(s) within 10 km)."
+                )
+            else:
+                state_word = "online and en route to pick up" if online else "currently offline (no recent GPS ping)"
+                parts.append(
+                    f"Your order ({oid}) is READY. Rider {rider_id} is {state_word}, "
+                    f"{dist_km} km remaining, ETA {eta_min} minutes."
+                )
+        elif st == OrderStatus.PICKED_UP.value:
+            state_word = "online and heading to you" if online else "currently offline (signal lost)"
+            parts.append(
+                f"Your order ({oid}) is PICKED_UP. Rider {rider_id} is {state_word}, "
+                f"{dist_km} km away, ETA {eta_min} minutes."
+            )
+
+    # Rider / GPS intent
+    if asks_rider:
         if not rider_id:
             parts.append(
-                f"Your food is ready and we are assigning a rider "
-                f"({dispatch_info['dispatch_wait_seconds']:.0f}s elapsed, "
-                f"{dispatch_info['total_offers']} offer attempt(s), "
-                f"{dispatch_info['nearby_online_riders_10km']} online rider(s) within 10 km)."
+                f"No rider is assigned yet to order {oid} (status: {st}). "
+                f"Nearby online riders within 10 km: {dispatch_info['nearby_online_riders_10km']}."
             )
         else:
-            state_word = "online and en route to pick up" if online else "currently offline (no recent GPS ping)"
-            parts.append(
-                f"Rider {rider_id} is assigned and {state_word}. "
-                f"Distance remaining is {dist_km} km with an ETA of {eta_min} minutes."
+            online_txt = "online" if online else "offline"
+            ping_txt = (
+                f"last ping {rider_info['seconds_since_last_ping']}s ago"
+                if rider_info.get("seconds_since_last_ping") is not None
+                else "no GPS ping recorded"
             )
-    elif st == OrderStatus.PICKED_UP.value:
-        state_word = "online and heading to you" if online else "currently offline (signal lost)"
+            loc_txt = f" at ({loc['lat']}, {loc['lng']})" if loc else ""
+            batch_txt = f" (batched route: {status_info['batch_id']})" if status_info.get("batch_id") else ""
+            parts.append(
+                f"Assigned rider for order {oid} ({st}) is {rider_id} — {online_txt} ({ping_txt}){loc_txt}{batch_txt}."
+            )
+
+    # ETA intent
+    if asks_eta:
+        if st == OrderStatus.DELIVERED.value:
+            parts.append(f"Order {oid} is already DELIVERED — it arrived at {status_info.get('delivered_at')}.")
+        elif st == OrderStatus.CANCELLED.value:
+            parts.append(f"Order {oid} is CANCELLED, so there is no active ETA.")
+        else:
+            eta_str = f" (est. arrival: {eta_at})" if eta_at else ""
+            parts.append(
+                f"Current ETA for order {oid} ({st}, phase: {rider_info.get('phase')}) is "
+                f"{eta_min} minutes with {dist_km} km remaining{eta_str}."
+            )
+
+    # Dispatch / Offer history intent
+    if asks_dispatch:
         parts.append(
-            f"Rider {rider_id} has picked up your order and is {state_word}. "
-            f"Distance remaining is {dist_km} km with an updated ETA of {eta_min} minutes."
+            f"Dispatch log for order {oid} ({st}): {dispatch_info['total_offers']} total offer(s) "
+            f"({dispatch_info['accepted_offers']} accepted, {dispatch_info['expired_offers']} expired, "
+            f"{dispatch_info['declined_offers']} declined, {dispatch_info['pending_offers']} pending); "
+            f"wait time {dispatch_info['dispatch_wait_seconds']:.0f}s; "
+            f"{dispatch_info['nearby_online_riders_10km']} online rider(s) within 10 km."
         )
 
-    is_delay_q = any(word in q for word in ("late", "delay", "why", "slow", "taking long", "wait"))
-    if is_delay_q or delay.get("is_delayed"):
-        evidence_text = " ".join(delay.get("evidence", []))
-        parts.append(f"Delay check: {delay['label']} ({delay['code']}). {evidence_text}".strip())
+    # Timeline intent
+    if asks_timeline:
+        milestones = []
+        for label, key in (
+            ("PLACED", "created_at"),
+            ("PAID", "paid_at"),
+            ("ACCEPTED", "accepted_at"),
+            ("READY", "ready_at"),
+            ("ASSIGNED", "assigned_at"),
+            ("PICKED_UP", "picked_up_at"),
+            ("DELIVERED", "delivered_at"),
+            ("CANCELLED", "cancelled_at"),
+        ):
+            val = status_info.get(key)
+            if val:
+                milestones.append(f"{label} @ {val}")
+        parts.append(f"Timeline for order {oid} ({st}): " + " → ".join(milestones) + ".")
 
-    return " ".join(parts)
+    # Delay intent (always answer explicitly when asked, or surface alert if actually delayed)
+    if asks_delay or delay.get("is_delayed"):
+        evidence_text = " ".join(delay.get("evidence", []))
+        if st == OrderStatus.DELIVERED.value and not delay.get("is_delayed"):
+            parts.append(
+                f"Order {oid} is DELIVERED and shows no active delay ({delay['code']}). {evidence_text}".strip()
+            )
+        elif delay.get("is_delayed"):
+            parts.append(
+                f"Delay detected: {delay['label']} ({delay['code']}, confidence {int(delay.get('confidence', 0)*100)}%). "
+                f"{evidence_text}".strip()
+            )
+        else:
+            parts.append(
+                f"No delay detected for order {oid} ({st}) — {delay['label']} ({delay['code']}). "
+                f"{evidence_text}".strip()
+            )
+
+    # Safety fallback: guarantee exact status is present verbatim in response
+    final = " ".join(p for p in parts if p).strip()
+    if st not in final.upper():
+        final = f"Order {oid} is currently {st}. {final}".strip()
+    return final
 
 
 async def _try_openai_tool_loop(
