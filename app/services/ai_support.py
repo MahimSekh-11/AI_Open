@@ -17,7 +17,6 @@ from app.state_machine import OfferStatus, OrderStatus
 
 logger = logging.getLogger("tomato.ai_support")
 
-
 TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "type": "function",
