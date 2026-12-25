@@ -12,7 +12,6 @@ class LatLng(BaseModel):
     lat: float = Field(..., ge=-90.0, le=90.0)
     lng: float = Field(..., ge=-180.0, le=180.0)
 
-
 # --- Auth ---
 class RegisterRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
